@@ -210,6 +210,40 @@ const popQueueItem = (queueItem: SynchronousPromise<any> | AxiosMockQueueItem = 
     }
 };
 
+const wrapResponseHandler = (handler?: (value: any) => any) => {
+    if (typeof handler !== "function") return;
+    return (value: any) => {
+        try {
+            const result = handler(value);
+            // An unresolved SynchronousPromise can be resolved with a native
+            // promise. Chain it so the next handler receives the inner value.
+            if (result instanceof SynchronousPromise) return result.then((data) => data);
+            // SynchronousPromise expects thenables to support .catch() too.
+            return typeof result?.then === "function" ? Promise.resolve(result) : result;
+        } catch (error) {
+            // A thrown error belongs to the next interceptor. SynchronousPromise
+            // would otherwise call the paired rejection handler.
+            return SynchronousPromise.reject(error);
+        }
+    };
+};
+
+// The caller may already have handlers on the request. Settle it only after
+// the response has passed through the interceptor chain.
+const withResponseInterceptors = (request: UnresolvedSynchronousPromise<any>) => {
+    if (!_responseInterceptors.length) return request;
+
+    const response = SynchronousPromise.unresolved<any>();
+    let result: Promise<any> = response;
+    for (const interceptor of _responseInterceptors) {
+        if (!interceptor) continue;
+        const { onFulfilled, onRejected } = interceptor;
+        result = result.then(wrapResponseHandler(onFulfilled), wrapResponseHandler(onRejected));
+    }
+    result.then(request.resolve, request.reject);
+    return response;
+};
+
 MockAxios.mockResponse = (
     response?: HttpResponse,
     queueItem: SynchronousPromise<any> | AxiosMockQueueItem = null,
@@ -227,7 +261,7 @@ MockAxios.mockResponse = (
         response
     );
 
-    let promise = popQueueItem(queueItem);
+    const promise = popQueueItem(queueItem);
 
     if (!promise && !silentMode) {
         throw new Error("No request to respond to!");
@@ -235,13 +269,7 @@ MockAxios.mockResponse = (
         return;
     }
 
-    for (const interceptor of _responseInterceptors) {
-        if (interceptor === null) continue;
-        promise = promise.then(interceptor.onFulfilled, interceptor.onRejected) as UnresolvedSynchronousPromise<any>;
-    }
-
-    // resolving the Promise with the given response data
-    promise.resolve(response);
+    withResponseInterceptors(promise).resolve(response);
 };
 
 MockAxios.mockResponseFor = (
@@ -268,7 +296,7 @@ MockAxios.mockError = (
     queueItem: SynchronousPromise<any> | AxiosMockQueueItem = null,
     silentMode: boolean = false
 ) => {
-    let promise = popQueueItem(queueItem);
+    const promise = popQueueItem(queueItem);
 
     if (!promise && !silentMode) {
         throw new Error("No request to respond to!");
@@ -280,13 +308,7 @@ MockAxios.mockError = (
         error.isAxiosError = true;
     }
 
-    for (const interceptor of _responseInterceptors) {
-        if (interceptor === null) continue;
-        promise = promise.then(interceptor.onFulfilled, interceptor.onRejected) as UnresolvedSynchronousPromise<any>;
-    }
-
-    // resolving the Promise with the given error
-    promise.reject(error);
+    withResponseInterceptors(promise).reject(error);
 };
 
 MockAxios.isAxiosError = (payload) => typeof payload === "object" && payload.isAxiosError === true;

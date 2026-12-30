@@ -593,14 +593,83 @@ describe("MockAxios", () => {
             expect(interceptor).toHaveBeenCalled();
         });
 
-        it("handles errors in interceptors", async () => {
-            const errorHandler = jest.fn();
-            const errorInterceptor = jest.fn((e) => Promise.reject(e));
+        it("passes the transformed response through the chain before settling the request", () => {
+            MockAxios.interceptors.response.use((response) => response.data);
+            MockAxios.interceptors.response.use((data) => data.toUpperCase());
+            const handler = jest.fn();
+            MockAxios.get("/x").then(handler);
+            MockAxios.mockResponse({ data: "hello" });
+            expect(handler).toHaveBeenCalledWith("HELLO");
+        });
+
+        it("recovers from an error synchronously when the interceptor returns a value", () => {
+            MockAxios.interceptors.response.use(undefined, (error) => error.data);
+            MockAxios.interceptors.response.use((data) => data.toUpperCase());
+            const handler = jest.fn();
+            MockAxios.get("/x").then(handler);
+            MockAxios.mockError({ data: "fallback" });
+            expect(handler).toHaveBeenCalledWith("FALLBACK");
+        });
+
+        it("passes a thrown error to the next interceptor, not the paired rejection handler", () => {
+            const paired = jest.fn();
+            const error = new Error("invalid response");
+            MockAxios.interceptors.response.use(() => {
+                throw error;
+            }, paired);
+            MockAxios.interceptors.response.use(undefined, (reason) => reason.message);
+            const handler = jest.fn();
+            MockAxios.get("/x").then(handler);
+            MockAxios.mockResponse();
+            expect(paired).not.toHaveBeenCalled();
+            expect(handler).toHaveBeenCalledWith(error.message);
+        });
+
+        it("passes an interceptor's rejected promise to the caller", async () => {
+            const error = new Error("intercepted");
+            const errorInterceptor = jest.fn(() => Promise.reject(error));
             MockAxios.interceptors.response.use((d) => d, errorInterceptor);
-            MockAxios.post().catch(errorHandler);
+            const request = MockAxios.post();
             MockAxios.mockError({ data: "my_data" });
             expect(errorInterceptor).toHaveBeenCalled();
-            expect(errorHandler).toHaveBeenCalled();
+            await expect(request).rejects.toBe(error);
+        });
+
+        it("propagates rejections from thenables without a catch method", async () => {
+            const paired = jest.fn();
+            const error = new Error("invalid response");
+            // oxlint-disable-next-line unicorn/no-thenable -- Exercise a promise-like value with only then().
+            const thenable = { then: (_resolve, reject) => reject(error) };
+            MockAxios.interceptors.response.use(() => thenable, paired);
+            const request = MockAxios.get("/x");
+            MockAxios.mockResponse();
+            expect(paired).not.toHaveBeenCalled();
+            await expect(request).rejects.toBe(error);
+        });
+
+        it("allows an async rejection handler to recover from an earlier rejection", async () => {
+            MockAxios.interceptors.response.use(() => Promise.reject(new Error("unavailable")));
+            MockAxios.interceptors.response.use(undefined, async (reason) => reason.message);
+            const request = MockAxios.get("/x");
+            MockAxios.mockResponse();
+            expect(await request).toBe("unavailable");
+        });
+
+        it("unwraps a promise used to resolve a pending SynchronousPromise", async () => {
+            const pending = SynchronousPromise.unresolved();
+            MockAxios.interceptors.response.use(() => pending);
+            const request = MockAxios.get("/x");
+            MockAxios.mockResponse();
+            pending.resolve(Promise.resolve("ready"));
+            await expect(request).resolves.toBe("ready");
+        });
+
+        it("waits for async interceptors before running the next handler", async () => {
+            MockAxios.interceptors.response.use(async (response) => response.data);
+            MockAxios.interceptors.response.use((data) => data.toUpperCase());
+            const request = MockAxios.get("/x");
+            MockAxios.mockResponseFor("/x", { data: "hello" });
+            expect(await request).toBe("HELLO");
         });
 
         it("interceptors.*.eject shifts remaining ids", () => {
@@ -627,7 +696,7 @@ describe("MockAxios", () => {
             expect(calls).toStrictEqual(["c"]);
         });
 
-        it("mockError skips ejected response interceptors", () => {
+        it("mockError skips ejected response interceptors", async () => {
             const calls = [];
             const a = MockAxios.interceptors.response.use(
                 (r) => r,
@@ -647,9 +716,10 @@ describe("MockAxios", () => {
             MockAxios.interceptors.response.eject(a);
 
             const errorHandler = jest.fn();
-            MockAxios.get("/x").catch(errorHandler);
+            const request = MockAxios.get("/x").catch(errorHandler);
             expect(() => MockAxios.mockError({ status: 500 })).not.toThrow();
             expect(calls).toStrictEqual(["c"]);
+            await request;
             expect(errorHandler).toHaveBeenCalled();
         });
     });

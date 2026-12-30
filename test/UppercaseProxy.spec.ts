@@ -39,17 +39,18 @@ it("UppercaseProxy should get data from the server and convert it to UPPERCASE",
     expect(thenFn).toHaveBeenCalledWith("SERVER SAYS HELLO!");
 });
 
-it("UppercaseProxy should catch errors", () => {
+it("UppercaseProxy should catch errors", async () => {
     console.log = jest.fn(); // eslint-disable-line no-console
 
     // using the component, which should make a server response
     const clientMessage = "client is saying hello!";
 
-    UppercaseProxy(clientMessage);
+    const request = UppercaseProxy(clientMessage);
 
     // simulating a server response
     const error = new Error("server says error!");
     mockAxios.mockError(error);
+    await request;
 
     // catch should have been called
     expect(console.log).toHaveBeenCalled(); // eslint-disable-line no-console
