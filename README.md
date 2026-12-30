@@ -456,7 +456,18 @@ it("UppercaseProxy should get data from the server and convert it to UPPERCASE",
 
 ## Interceptors
 
-AxiosMock offers basic support for interceptors (i.e. it does not break when interceptors are used in tested code).
+Response interceptors run in registration order. Each handler passes its return value to the next handler. Throwing or returning a rejected promise sends the error to the next rejection handler. A rejection handler can recover by returning a value.
+
+Synchronous handlers run during `mockResponse()` or `mockError()`. If an interceptor returns a native promise, await the request **after** supplying the mock response or error.
+
+```js
+it("unwraps response data", async () => {
+    mockAxios.interceptors.response.use(async (response) => response.data);
+    const request = mockAxios.get("/message");
+    mockAxios.mockResponse({ data: "Hello" });
+    expect(await request).toBe("Hello");
+});
+```
 
 ## Cancelling requests
 
